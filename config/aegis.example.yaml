@@ -1,3 +1,8 @@
+paths:
+  log_dir_name: logs
+  snapshot_dir_name: snapshots
+  database_name: aegis.db
+
 runtime:
   dry_run_banner: true
 
@@ -6,3 +11,72 @@ logging:
   file_name: aegis.log
   max_bytes: 5242880
   backup_count: 5
+
+detectors:
+  bruteforce:
+    enabled: true
+    threshold: 25
+    interval_seconds: 60
+    cooldown_seconds: 300
+    severity: high
+  request_flood:
+    enabled: true
+    threshold: 300
+    interval_seconds: 60
+    cooldown_seconds: 300
+    severity: high
+  suspicious_user_agent:
+    enabled: true
+    signatures:
+      - sqlmap
+      - nikto
+      - masscan
+      - python-requests
+      - curl
+    cooldown_seconds: 300
+    severity: medium
+  resource_spike:
+    enabled: true
+    cpu_threshold_percent: 90.0
+    memory_threshold_percent: 90.0
+    sustained_seconds: 60
+    cooldown_seconds: 600
+    severity: critical
+
+responders:
+  firewall:
+    enabled: true
+    default_ban_seconds: 3600
+    rule_prefix: AegisSentinel
+    cooldown_seconds: 300
+    minimum_severity: high
+  snapshot:
+    enabled: true
+    recent_log_lines: 200
+    include_container_metadata: true
+  container_stop:
+    enabled: false
+    cooldown_seconds: 1800
+    minimum_severity: critical
+
+alerts:
+  discord:
+    enabled: false
+    webhook_url: null
+    cooldown_seconds: 300
+  smtp:
+    enabled: false
+    host: null
+    port: 25
+    username: null
+    password_env_var: null
+    from_address: null
+    to_addresses: []
+    use_tls: true
+    cooldown_seconds: 300
+
+retention:
+  incident_snapshot_days: 7
+  incident_log_days: 14
+  alert_history_days: 30
+  ban_history_days: 30

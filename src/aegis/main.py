@@ -24,14 +24,15 @@ async def run(config: AegisConfig, config_path: Path | None, dry_run: bool) -> i
         logger.info(
             "bootstrap.dry_run.complete",
             message=(
-                "Phase 0 dry-run succeeded. Docker, firewall, persistence, and alert integrations "
-                "remain stubbed until later phases."
+                "Phase 1 dry-run succeeded. Runtime contracts, grouped configuration, and safe "
+                "reload primitives are loaded; Docker, firewall, persistence, and alert "
+                "integrations remain stubbed until later phases."
             ),
         )
         return 0
 
     logger.warning(
         "bootstrap.runtime.not_implemented",
-        message="Phase 0 only implements the dry-run execution path. Use --dry-run for now.",
+        message="Phase 1 still only implements the dry-run execution path. Use --dry-run for now.",
     )
     return 2

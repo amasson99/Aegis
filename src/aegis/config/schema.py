@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -14,9 +15,14 @@ def default_state_dir() -> Path:
     return Path.home() / ".local" / "share" / "AegisSentinel"
 
 
-class PathsConfig(BaseModel):
+SeverityName = Literal["low", "medium", "high", "critical"]
+
+
+class FrozenConfigModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+
+class PathsConfig(FrozenConfigModel):
     state_dir: Path = Field(default_factory=default_state_dir)
     log_dir_name: str = "logs"
     snapshot_dir_name: str = "snapshots"
@@ -42,9 +48,7 @@ class PathsConfig(BaseModel):
         return self.state_dir / self.database_name
 
 
-class LoggingConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
+class LoggingConfig(FrozenConfigModel):
     level: str = "INFO"
     file_name: str = "aegis.log"
     max_bytes: int = 5 * 1024 * 1024
@@ -60,15 +64,120 @@ class LoggingConfig(BaseModel):
         return normalized
 
 
-class RuntimeConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
+class RuntimeConfig(FrozenConfigModel):
     dry_run_banner: bool = True
 
 
-class AegisConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+class BruteForceDetectorConfig(FrozenConfigModel):
+    enabled: bool = True
+    threshold: int = Field(default=25, ge=1)
+    interval_seconds: int = Field(default=60, ge=1)
+    cooldown_seconds: int = Field(default=300, ge=0)
+    severity: SeverityName = "high"
 
+
+class RequestFloodDetectorConfig(FrozenConfigModel):
+    enabled: bool = True
+    threshold: int = Field(default=300, ge=1)
+    interval_seconds: int = Field(default=60, ge=1)
+    cooldown_seconds: int = Field(default=300, ge=0)
+    severity: SeverityName = "high"
+
+
+class SuspiciousUserAgentDetectorConfig(FrozenConfigModel):
+    enabled: bool = True
+    signatures: tuple[str, ...] = (
+        "sqlmap",
+        "nikto",
+        "masscan",
+        "python-requests",
+        "curl",
+    )
+    cooldown_seconds: int = Field(default=300, ge=0)
+    severity: SeverityName = "medium"
+
+
+class ResourceSpikeDetectorConfig(FrozenConfigModel):
+    enabled: bool = True
+    cpu_threshold_percent: float = Field(default=90.0, ge=0.0, le=100.0)
+    memory_threshold_percent: float = Field(default=90.0, ge=0.0, le=100.0)
+    sustained_seconds: int = Field(default=60, ge=1)
+    cooldown_seconds: int = Field(default=600, ge=0)
+    severity: SeverityName = "critical"
+
+
+class DetectorsConfig(FrozenConfigModel):
+    bruteforce: BruteForceDetectorConfig = Field(default_factory=BruteForceDetectorConfig)
+    request_flood: RequestFloodDetectorConfig = Field(default_factory=RequestFloodDetectorConfig)
+    suspicious_user_agent: SuspiciousUserAgentDetectorConfig = Field(
+        default_factory=SuspiciousUserAgentDetectorConfig
+    )
+    resource_spike: ResourceSpikeDetectorConfig = Field(default_factory=ResourceSpikeDetectorConfig)
+
+
+class FirewallResponderConfig(FrozenConfigModel):
+    enabled: bool = True
+    default_ban_seconds: int = Field(default=3600, ge=1)
+    rule_prefix: str = "AegisSentinel"
+    cooldown_seconds: int = Field(default=300, ge=0)
+    minimum_severity: SeverityName = "high"
+
+
+class SnapshotResponderConfig(FrozenConfigModel):
+    enabled: bool = True
+    recent_log_lines: int = Field(default=200, ge=1)
+    include_container_metadata: bool = True
+
+
+class ContainerStopResponderConfig(FrozenConfigModel):
+    enabled: bool = False
+    cooldown_seconds: int = Field(default=1800, ge=0)
+    minimum_severity: SeverityName = "critical"
+
+
+class RespondersConfig(FrozenConfigModel):
+    firewall: FirewallResponderConfig = Field(default_factory=FirewallResponderConfig)
+    snapshot: SnapshotResponderConfig = Field(default_factory=SnapshotResponderConfig)
+    container_stop: ContainerStopResponderConfig = Field(
+        default_factory=ContainerStopResponderConfig
+    )
+
+
+class DiscordAlertConfig(FrozenConfigModel):
+    enabled: bool = False
+    webhook_url: str | None = None
+    cooldown_seconds: int = Field(default=300, ge=0)
+
+
+class SmtpAlertConfig(FrozenConfigModel):
+    enabled: bool = False
+    host: str | None = None
+    port: int = Field(default=25, ge=1, le=65535)
+    username: str | None = None
+    password_env_var: str | None = None
+    from_address: str | None = None
+    to_addresses: tuple[str, ...] = ()
+    use_tls: bool = True
+    cooldown_seconds: int = Field(default=300, ge=0)
+
+
+class AlertsConfig(FrozenConfigModel):
+    discord: DiscordAlertConfig = Field(default_factory=DiscordAlertConfig)
+    smtp: SmtpAlertConfig = Field(default_factory=SmtpAlertConfig)
+
+
+class RetentionConfig(FrozenConfigModel):
+    incident_snapshot_days: int = Field(default=7, ge=1)
+    incident_log_days: int = Field(default=14, ge=1)
+    alert_history_days: int = Field(default=30, ge=1)
+    ban_history_days: int = Field(default=30, ge=1)
+
+
+class AegisConfig(FrozenConfigModel):
     paths: PathsConfig = Field(default_factory=PathsConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    detectors: DetectorsConfig = Field(default_factory=DetectorsConfig)
+    responders: RespondersConfig = Field(default_factory=RespondersConfig)
+    alerts: AlertsConfig = Field(default_factory=AlertsConfig)
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
