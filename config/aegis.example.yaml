@@ -1,0 +1,8 @@
+runtime:
+  dry_run_banner: true
+
+logging:
+  level: INFO
+  file_name: aegis.log
+  max_bytes: 5242880
+  backup_count: 5
