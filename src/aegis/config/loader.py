@@ -14,6 +14,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "aegis.example.yaml"
 SCALAR_VALUE_TYPES = (str, int, float, bool, type(None))
 SAFE_RELOAD_PATHS = {
+    ("parsers", "enabled"),
+    ("parsers", "unsupported_log_warning_cooldown_seconds"),
+    ("parsers", "json_access", "enabled"),
     ("detectors", "bruteforce", "enabled"),
     ("detectors", "bruteforce", "threshold"),
     ("detectors", "bruteforce", "interval_seconds"),

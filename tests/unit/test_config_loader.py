@@ -44,6 +44,8 @@ def test_load_config_applies_phase_one_defaults(tmp_path: Path) -> None:
     config, _ = load_config(config_path)
 
     assert config.monitors.event_queue_size == 2048
+    assert config.parsers.enabled is True
+    assert config.parsers.routes == ()
     assert config.monitors.docker.discover_on_startup is True
     assert config.monitors.resources.poll_interval_seconds == 15
     assert config.detectors.bruteforce.threshold == 25
@@ -82,6 +84,31 @@ def test_load_config_rejects_unknown_fields(tmp_path: Path) -> None:
         load_config(config_path)
 
 
+def test_load_config_reads_parser_routes(tmp_path: Path) -> None:
+    config_path = tmp_path / "aegis.yaml"
+    config_path.write_text(
+        (
+            "parsers:\n"
+            "  unsupported_log_warning_cooldown_seconds: 120\n"
+            "  routes:\n"
+            "    - parser: json_access\n"
+            "      container_names:\n"
+            "        - web\n"
+            "      source_streams:\n"
+            "        - stdout\n"
+        ),
+        encoding="utf-8",
+    )
+
+    config, _ = load_config(config_path)
+
+    assert config.parsers.unsupported_log_warning_cooldown_seconds == 120
+    assert len(config.parsers.routes) == 1
+    assert config.parsers.routes[0].parser.value == "json_access"
+    assert config.parsers.routes[0].container_names == ("web",)
+    assert tuple(stream.value for stream in config.parsers.routes[0].source_streams) == ("stdout",)
+
+
 def test_load_config_rejects_non_mapping_root(tmp_path: Path) -> None:
     config_path = tmp_path / "aegis.yaml"
     config_path.write_text("- not-a-mapping\n", encoding="utf-8")
@@ -105,14 +132,32 @@ def test_reload_manager_reports_unchanged_content(tmp_path: Path) -> None:
 def test_reload_manager_applies_safe_scalar_changes(tmp_path: Path) -> None:
     config_path = tmp_path / "aegis.yaml"
     config_path.write_text(
-        ("detectors:\n  bruteforce:\n    threshold: 25\nalerts:\n  discord:\n    enabled: false\n"),
+        (
+            "detectors:\n"
+            "  bruteforce:\n"
+            "    threshold: 25\n"
+            "parsers:\n"
+            "  enabled: true\n"
+            "alerts:\n"
+            "  discord:\n"
+            "    enabled: false\n"
+        ),
         encoding="utf-8",
     )
     config, resolved_path = load_config(config_path)
     manager = ConfigReloadManager(config=config, config_path=resolved_path)
 
     config_path.write_text(
-        ("detectors:\n  bruteforce:\n    threshold: 30\nalerts:\n  discord:\n    enabled: true\n"),
+        (
+            "detectors:\n"
+            "  bruteforce:\n"
+            "    threshold: 30\n"
+            "parsers:\n"
+            "  enabled: false\n"
+            "alerts:\n"
+            "  discord:\n"
+            "    enabled: true\n"
+        ),
         encoding="utf-8",
     )
 
@@ -124,8 +169,10 @@ def test_reload_manager_applies_safe_scalar_changes(tmp_path: Path) -> None:
     assert {change.dotted_path for change in decision.accepted_changes} == {
         "alerts.discord.enabled",
         "detectors.bruteforce.threshold",
+        "parsers.enabled",
     }
     assert manager.config.detectors.bruteforce.threshold == 30
+    assert manager.config.parsers.enabled is False
     assert manager.config.alerts.discord.enabled is True
 
 
@@ -144,6 +191,11 @@ def test_reload_manager_rejects_structural_changes(tmp_path: Path) -> None:
             "  suspicious_user_agent:\n"
             "    signatures:\n"
             "      - custom-scanner\n"
+            "parsers:\n"
+            "  routes:\n"
+            "    - parser: json_access\n"
+            "      container_names:\n"
+            "        - web\n"
         ),
         encoding="utf-8",
     )
@@ -155,6 +207,7 @@ def test_reload_manager_rejects_structural_changes(tmp_path: Path) -> None:
     assert [change.dotted_path for change in decision.rejected_changes] == [
         "detectors.suspicious_user_agent.signatures",
         "monitors.docker.tail_lines",
+        "parsers.routes",
     ]
     assert manager.config.detectors.suspicious_user_agent.signatures == (
         "sqlmap",
@@ -164,6 +217,7 @@ def test_reload_manager_rejects_structural_changes(tmp_path: Path) -> None:
         "curl",
     )
     assert manager.config.monitors.docker.tail_lines == 200
+    assert manager.config.parsers.routes == ()
 
 
 def test_reload_manager_rejects_missing_file(tmp_path: Path) -> None:

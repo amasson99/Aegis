@@ -3,25 +3,53 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 from aegis.config.schema import AegisConfig
 from aegis.models import NormalizedEvent
 from aegis.monitors import DockerMonitorError, DockerMonitorSupervisor
+from aegis.parsers import ParserService, ParseStatus
 from aegis.storage.logging import configure_logging, get_logger
 
 
-async def consume_monitor_events(event_queue: asyncio.Queue[NormalizedEvent]) -> None:
+def transform_monitor_event(
+    event: NormalizedEvent,
+    parser_service: ParserService,
+    logger: Any | None = None,
+) -> NormalizedEvent:
+    result = parser_service.transform_event(event)
+    if (
+        logger is not None
+        and result.status is ParseStatus.REJECTED
+        and parser_service.should_warn(result)
+    ):
+        logger.warning(
+            "monitor.event.parse_rejected",
+            container_id=event.container_id,
+            container_name=event.container_name,
+            parser_name=result.parser_name.value if result.parser_name is not None else None,
+            reason=result.reason,
+            source_stream=event.source_stream.value,
+        )
+    return result.event
+
+
+async def consume_monitor_events(
+    event_queue: asyncio.Queue[NormalizedEvent],
+    parser_service: ParserService,
+) -> None:
     logger = get_logger(__name__)
 
     while True:
         event = await event_queue.get()
         try:
+            processed_event = transform_monitor_event(event, parser_service, logger=logger)
             logger.info(
                 "monitor.event.ingested",
-                container_id=event.container_id,
-                container_name=event.container_name,
-                normalized_event=event.model_dump(mode="json"),
-                source_stream=event.source_stream.value,
+                container_id=processed_event.container_id,
+                container_name=processed_event.container_name,
+                normalized_event=processed_event.model_dump(mode="json"),
+                source_stream=processed_event.source_stream.value,
             )
         finally:
             event_queue.task_done()
@@ -31,7 +59,8 @@ async def run_monitor_runtime(config: AegisConfig) -> None:
     event_queue: asyncio.Queue[NormalizedEvent] = asyncio.Queue(
         maxsize=config.monitors.event_queue_size
     )
-    event_sink_task = asyncio.create_task(consume_monitor_events(event_queue))
+    parser_service = ParserService(config.parsers)
+    event_sink_task = asyncio.create_task(consume_monitor_events(event_queue, parser_service))
     supervisor = DockerMonitorSupervisor(config.monitors, event_queue)
 
     try:

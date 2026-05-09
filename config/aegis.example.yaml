@@ -23,6 +23,18 @@ monitors:
     enabled: true
     poll_interval_seconds: 15
 
+parsers:
+  enabled: true
+  unsupported_log_warning_cooldown_seconds: 300
+  json_access:
+    enabled: true
+  routes:
+    - parser: json_access
+      container_names:
+        - example-web
+      source_streams:
+        - stdout
+
 logging:
   level: INFO
   file_name: aegis.log

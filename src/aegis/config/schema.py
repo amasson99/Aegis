@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
@@ -66,6 +67,59 @@ class LoggingConfig(FrozenConfigModel):
 
 class RuntimeConfig(FrozenConfigModel):
     dry_run_banner: bool = True
+
+
+class ParserName(StrEnum):
+    JSON_ACCESS = "json_access"
+
+
+class ParserSourceStream(StrEnum):
+    STDOUT = "stdout"
+    STDERR = "stderr"
+
+
+class JsonAccessParserConfig(FrozenConfigModel):
+    enabled: bool = True
+
+
+class ParserRouteConfig(FrozenConfigModel):
+    parser: ParserName
+    container_names: tuple[str, ...]
+    source_streams: tuple[ParserSourceStream, ...] = (
+        ParserSourceStream.STDOUT,
+        ParserSourceStream.STDERR,
+    )
+
+    @field_validator("container_names")
+    @classmethod
+    def validate_container_names(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        normalized = tuple(name.strip() for name in value)
+        if not normalized:
+            raise ValueError("Parser routes must target at least one container name")
+        if any(not name for name in normalized):
+            raise ValueError("Parser route container names must not be blank")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("Parser route container names must be unique")
+        return normalized
+
+    @field_validator("source_streams")
+    @classmethod
+    def validate_source_streams(
+        cls,
+        value: tuple[ParserSourceStream, ...],
+    ) -> tuple[ParserSourceStream, ...]:
+        if not value:
+            raise ValueError("Parser routes must target at least one source stream")
+        if len(set(value)) != len(value):
+            raise ValueError("Parser route source streams must be unique")
+        return value
+
+
+class ParsersConfig(FrozenConfigModel):
+    enabled: bool = True
+    unsupported_log_warning_cooldown_seconds: int = Field(default=300, ge=0)
+    json_access: JsonAccessParserConfig = Field(default_factory=JsonAccessParserConfig)
+    routes: tuple[ParserRouteConfig, ...] = ()
 
 
 class DockerMonitorConfig(FrozenConfigModel):
@@ -202,6 +256,7 @@ class AegisConfig(FrozenConfigModel):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     monitors: MonitorsConfig = Field(default_factory=MonitorsConfig)
+    parsers: ParsersConfig = Field(default_factory=ParsersConfig)
     detectors: DetectorsConfig = Field(default_factory=DetectorsConfig)
     responders: RespondersConfig = Field(default_factory=RespondersConfig)
     alerts: AlertsConfig = Field(default_factory=AlertsConfig)
