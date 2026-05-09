@@ -1,10 +1,46 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from pathlib import Path
 
 from aegis.config.schema import AegisConfig
+from aegis.models import NormalizedEvent
+from aegis.monitors import DockerMonitorError, DockerMonitorSupervisor
 from aegis.storage.logging import configure_logging, get_logger
+
+
+async def consume_monitor_events(event_queue: asyncio.Queue[NormalizedEvent]) -> None:
+    logger = get_logger(__name__)
+
+    while True:
+        event = await event_queue.get()
+        try:
+            logger.info(
+                "monitor.event.ingested",
+                container_id=event.container_id,
+                container_name=event.container_name,
+                normalized_event=event.model_dump(mode="json"),
+                source_stream=event.source_stream.value,
+            )
+        finally:
+            event_queue.task_done()
+
+
+async def run_monitor_runtime(config: AegisConfig) -> None:
+    event_queue: asyncio.Queue[NormalizedEvent] = asyncio.Queue(
+        maxsize=config.monitors.event_queue_size
+    )
+    event_sink_task = asyncio.create_task(consume_monitor_events(event_queue))
+    supervisor = DockerMonitorSupervisor(config.monitors, event_queue)
+
+    try:
+        await supervisor.verify_connectivity()
+        await supervisor.run()
+    finally:
+        event_sink_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await event_sink_task
 
 
 async def run(config: AegisConfig, config_path: Path | None, dry_run: bool) -> int:
@@ -31,8 +67,19 @@ async def run(config: AegisConfig, config_path: Path | None, dry_run: bool) -> i
         )
         return 0
 
-    logger.warning(
-        "bootstrap.runtime.not_implemented",
-        message="Phase 1 still only implements the dry-run execution path. Use --dry-run for now.",
+    logger.info(
+        "bootstrap.runtime.starting",
+        event_queue_size=config.monitors.event_queue_size,
+        resource_polling_enabled=config.monitors.resources.enabled,
     )
-    return 2
+
+    try:
+        await run_monitor_runtime(config)
+    except DockerMonitorError as exc:
+        logger.error(
+            "bootstrap.runtime.startup_failed",
+            error=str(exc),
+        )
+        return 1
+
+    return 0

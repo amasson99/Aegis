@@ -68,6 +68,30 @@ class RuntimeConfig(FrozenConfigModel):
     dry_run_banner: bool = True
 
 
+class DockerMonitorConfig(FrozenConfigModel):
+    enabled: bool = True
+    endpoint: str | None = None
+    include_labels: tuple[str, ...] = ()
+    exclude_labels: tuple[str, ...] = ()
+    include_names: tuple[str, ...] = ()
+    exclude_names: tuple[str, ...] = ()
+    discover_on_startup: bool = True
+    tail_lines: int = Field(default=200, ge=0)
+    reconnect_backoff_seconds: int = Field(default=5, ge=1)
+    stream_inactivity_timeout_seconds: int = Field(default=30, ge=1)
+
+
+class ResourceMonitorConfig(FrozenConfigModel):
+    enabled: bool = True
+    poll_interval_seconds: int = Field(default=15, ge=1)
+
+
+class MonitorsConfig(FrozenConfigModel):
+    event_queue_size: int = Field(default=2048, ge=1)
+    docker: DockerMonitorConfig = Field(default_factory=DockerMonitorConfig)
+    resources: ResourceMonitorConfig = Field(default_factory=ResourceMonitorConfig)
+
+
 class BruteForceDetectorConfig(FrozenConfigModel):
     enabled: bool = True
     threshold: int = Field(default=25, ge=1)
@@ -177,6 +201,7 @@ class AegisConfig(FrozenConfigModel):
     paths: PathsConfig = Field(default_factory=PathsConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    monitors: MonitorsConfig = Field(default_factory=MonitorsConfig)
     detectors: DetectorsConfig = Field(default_factory=DetectorsConfig)
     responders: RespondersConfig = Field(default_factory=RespondersConfig)
     alerts: AlertsConfig = Field(default_factory=AlertsConfig)

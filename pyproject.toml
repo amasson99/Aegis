@@ -13,6 +13,7 @@ authors = [
     { name = "Aegis Sentinel Contributors" },
 ]
 dependencies = [
+    "docker>=7.1.0,<8.0.0",
     "pydantic>=2.11.0,<3.0.0",
     "PyYAML>=6.0.2,<7.0.0",
     "structlog>=25.4.0,<26.0.0",

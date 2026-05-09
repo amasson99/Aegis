@@ -43,6 +43,9 @@ def test_load_config_applies_phase_one_defaults(tmp_path: Path) -> None:
 
     config, _ = load_config(config_path)
 
+    assert config.monitors.event_queue_size == 2048
+    assert config.monitors.docker.discover_on_startup is True
+    assert config.monitors.resources.poll_interval_seconds == 15
     assert config.detectors.bruteforce.threshold == 25
     assert config.detectors.request_flood.threshold == 300
     assert config.detectors.resource_spike.cpu_threshold_percent == 90.0
@@ -133,7 +136,15 @@ def test_reload_manager_rejects_structural_changes(tmp_path: Path) -> None:
     manager = ConfigReloadManager(config=config, config_path=resolved_path)
 
     config_path.write_text(
-        ("detectors:\n  suspicious_user_agent:\n    signatures:\n      - custom-scanner\n"),
+        (
+            "monitors:\n"
+            "  docker:\n"
+            "    tail_lines: 400\n"
+            "detectors:\n"
+            "  suspicious_user_agent:\n"
+            "    signatures:\n"
+            "      - custom-scanner\n"
+        ),
         encoding="utf-8",
     )
 
@@ -142,7 +153,8 @@ def test_reload_manager_rejects_structural_changes(tmp_path: Path) -> None:
     assert decision.status == "rejected"
     assert decision.reason == "Configuration contains changes outside the safe reload boundary."
     assert [change.dotted_path for change in decision.rejected_changes] == [
-        "detectors.suspicious_user_agent.signatures"
+        "detectors.suspicious_user_agent.signatures",
+        "monitors.docker.tail_lines",
     ]
     assert manager.config.detectors.suspicious_user_agent.signatures == (
         "sqlmap",
@@ -151,6 +163,7 @@ def test_reload_manager_rejects_structural_changes(tmp_path: Path) -> None:
         "python-requests",
         "curl",
     )
+    assert manager.config.monitors.docker.tail_lines == 200
 
 
 def test_reload_manager_rejects_missing_file(tmp_path: Path) -> None:

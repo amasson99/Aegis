@@ -14,6 +14,8 @@ from aegis.models import (
     EventKind,
     EvidenceSummary,
     Incident,
+    LifecycleAction,
+    LifecycleContext,
     NormalizedEvent,
     RequestContext,
     SeverityLevel,
@@ -49,6 +51,37 @@ def test_normalized_event_requires_matching_payload() -> None:
             container_name="web",
             source_stream=SourceStream.STDERR,
         )
+
+
+def test_lifecycle_event_requires_matching_payload() -> None:
+    with pytest.raises(ValidationError):
+        NormalizedEvent(
+            kind=EventKind.CONTAINER_LIFECYCLE,
+            observed_at=datetime(2026, 5, 8, 12, 30, tzinfo=UTC),
+            container_id="container-123",
+            container_name="web",
+            source_stream=SourceStream.LIFECYCLE,
+        )
+
+
+def test_lifecycle_event_accepts_context() -> None:
+    event = NormalizedEvent(
+        kind=EventKind.CONTAINER_LIFECYCLE,
+        observed_at=datetime(2026, 5, 8, 12, 30, tzinfo=UTC),
+        container_id="container-123",
+        container_name="web",
+        source_stream=SourceStream.LIFECYCLE,
+        lifecycle=LifecycleContext(
+            action=LifecycleAction.HEALTH_STATUS,
+            actor="healthcheck",
+            attributes={"image": "nginx:latest"},
+            health_status="healthy",
+        ),
+    )
+
+    assert event.lifecycle is not None
+    assert event.lifecycle.action is LifecycleAction.HEALTH_STATUS
+    assert event.lifecycle.health_status == "healthy"
 
 
 def test_incident_event_count_prefers_evidence_summary() -> None:

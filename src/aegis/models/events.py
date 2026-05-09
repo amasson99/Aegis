@@ -10,6 +10,7 @@ from aegis.models.common import FrozenModel, ensure_utc_datetime
 
 class EventKind(StrEnum):
     LOG = "log"
+    CONTAINER_LIFECYCLE = "container_lifecycle"
     HTTP_REQUEST = "http_request"
     AUTH_ATTEMPT = "auth_attempt"
     RESOURCE_SAMPLE = "resource_sample"
@@ -20,6 +21,23 @@ class SourceStream(StrEnum):
     STDERR = "stderr"
     METRICS = "metrics"
     LIFECYCLE = "lifecycle"
+
+
+class LifecycleAction(StrEnum):
+    START = "start"
+    STOP = "stop"
+    DIE = "die"
+    RESTART = "restart"
+    KILL = "kill"
+    HEALTH_STATUS = "health_status"
+
+
+class LifecycleContext(FrozenModel):
+    action: LifecycleAction
+    actor: str | None = None
+    attributes: dict[str, str] = Field(default_factory=dict)
+    exit_code: int | None = Field(default=None, ge=0)
+    health_status: str | None = None
 
 
 class RequestContext(FrozenModel):
@@ -56,6 +74,7 @@ class NormalizedEvent(FrozenModel):
     container_name: str
     source_stream: SourceStream
     raw_message: str | None = None
+    lifecycle: LifecycleContext | None = None
     request: RequestContext | None = None
     auth: AuthContext | None = None
     resource: ResourceContext | None = None
@@ -67,6 +86,8 @@ class NormalizedEvent(FrozenModel):
 
     @model_validator(mode="after")
     def validate_payload_for_kind(self) -> NormalizedEvent:
+        if self.kind is EventKind.CONTAINER_LIFECYCLE and self.lifecycle is None:
+            raise ValueError("Container lifecycle events require lifecycle context")
         if self.kind is EventKind.HTTP_REQUEST and self.request is None:
             raise ValueError("HTTP request events require request context")
         if self.kind is EventKind.AUTH_ATTEMPT and self.auth is None:

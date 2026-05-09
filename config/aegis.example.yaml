@@ -6,6 +6,23 @@ paths:
 runtime:
   dry_run_banner: true
 
+monitors:
+  event_queue_size: 2048
+  docker:
+    enabled: true
+    endpoint: null
+    include_labels: []
+    exclude_labels: []
+    include_names: []
+    exclude_names: []
+    discover_on_startup: true
+    tail_lines: 200
+    reconnect_backoff_seconds: 5
+    stream_inactivity_timeout_seconds: 30
+  resources:
+    enabled: true
+    poll_interval_seconds: 15
+
 logging:
   level: INFO
   file_name: aegis.log
