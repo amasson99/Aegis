@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 from aegis.config.schema import DockerMonitorConfig
 from aegis.models import EventKind, LifecycleAction, SourceStream
 from aegis.monitors import (
     DEFAULT_WINDOWS_DOCKER_ENDPOINT,
     ContainerTarget,
+    DockerMonitorClient,
     normalize_lifecycle_event,
     normalize_log_event,
     normalize_resource_event,
@@ -134,3 +136,37 @@ def test_normalize_resource_event_calculates_usage_percentages() -> None:
     assert event.resource.memory_percent == 50.0
     assert event.resource.memory_bytes == 512
     assert event.resource.memory_limit_bytes == 1024
+
+
+def test_docker_monitor_client_get_recent_logs_decodes_tailed_output() -> None:
+    container = SimpleNamespace(
+        logs=lambda **kwargs: b"first\nsecond\n",
+    )
+    client = DockerMonitorClient(DockerMonitorConfig())
+    client._client = SimpleNamespace(containers=SimpleNamespace(get=lambda container_id: container))
+
+    recent_logs = client.get_recent_logs("container-123", 2)
+
+    assert recent_logs == ("first", "second")
+
+
+def test_docker_monitor_client_get_container_metadata_reads_common_fields() -> None:
+    container = SimpleNamespace(
+        id="container-123",
+        name="web",
+        status="running",
+        labels={"tier": "edge"},
+        attrs={"Config": {"Image": "nginx:latest"}},
+    )
+    client = DockerMonitorClient(DockerMonitorConfig())
+    client._client = SimpleNamespace(containers=SimpleNamespace(get=lambda container_id: container))
+
+    metadata = client.get_container_metadata("container-123")
+
+    assert metadata == {
+        "container_id": "container-123",
+        "container_name": "web",
+        "image": "nginx:latest",
+        "labels": {"tier": "edge"},
+        "status": "running",
+    }

@@ -18,6 +18,7 @@ from aegis.models.incidents import (
     EvidenceSummary,
     Incident,
     SeverityLevel,
+    severity_at_least,
 )
 
 __all__ = [
@@ -36,4 +37,5 @@ __all__ = [
     "ResourceContext",
     "SeverityLevel",
     "SourceStream",
+    "severity_at_least",
 ]

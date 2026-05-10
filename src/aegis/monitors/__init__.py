@@ -3,6 +3,7 @@
 from aegis.monitors.docker import (
     DEFAULT_WINDOWS_DOCKER_ENDPOINT,
     ContainerTarget,
+    DockerMonitorClient,
     DockerMonitorError,
     DockerMonitorSupervisor,
     normalize_lifecycle_event,
@@ -15,6 +16,7 @@ from aegis.monitors.docker import (
 __all__ = [
     "DEFAULT_WINDOWS_DOCKER_ENDPOINT",
     "ContainerTarget",
+    "DockerMonitorClient",
     "DockerMonitorError",
     "DockerMonitorSupervisor",
     "normalize_lifecycle_event",

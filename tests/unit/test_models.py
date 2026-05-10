@@ -20,6 +20,7 @@ from aegis.models import (
     RequestContext,
     SeverityLevel,
     SourceStream,
+    severity_at_least,
 )
 
 
@@ -144,3 +145,8 @@ def test_action_summary_converts_acted_at_to_utc() -> None:
     )
 
     assert action.acted_at == datetime(2026, 5, 8, 16, 15, tzinfo=UTC)
+
+
+def test_severity_at_least_compares_thresholds() -> None:
+    assert severity_at_least(SeverityLevel.CRITICAL, SeverityLevel.HIGH) is True
+    assert severity_at_least(SeverityLevel.MEDIUM, "high") is False

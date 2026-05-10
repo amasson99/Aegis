@@ -412,18 +412,59 @@ class DockerMonitorClient:
             f"Docker stats response for container {container_id} was not a mapping."
         )
 
+    def get_recent_logs(self, container_id: str, limit: int) -> tuple[str, ...]:
+        if limit <= 0:
+            return ()
+
+        container = self._get_client().containers.get(container_id)
+        log_output = container.logs(
+            follow=False,
+            stderr=True,
+            stdout=True,
+            stream=False,
+            tail=limit,
+            timestamps=True,
+        )
+        if isinstance(log_output, bytes):
+            decoded_output = log_output.decode("utf-8", errors="replace")
+        else:
+            decoded_output = str(log_output)
+        return tuple(line for line in decoded_output.splitlines() if line)
+
+    def get_container_metadata(self, container_id: str) -> dict[str, object]:
+        container = self._get_client().containers.get(container_id)
+        labels_value = getattr(container, "labels", {}) or {}
+        labels = {str(key): str(value) for key, value in labels_value.items() if value is not None}
+        attrs_value = getattr(container, "attrs", {}) or {}
+        attrs = attrs_value if isinstance(attrs_value, Mapping) else {}
+        config = attrs.get("Config") if isinstance(attrs, Mapping) else {}
+        config_mapping = config if isinstance(config, Mapping) else {}
+
+        return {
+            "container_id": str(container.id),
+            "container_name": str(getattr(container, "name", container_id)),
+            "image": str(config_mapping.get("Image")) if config_mapping.get("Image") else None,
+            "labels": labels,
+            "status": str(getattr(container, "status", "")) or None,
+        }
+
+    def stop_container(self, container_id: str, *, timeout: int = 5) -> None:
+        container = self._get_client().containers.get(container_id)
+        container.stop(timeout=timeout)
+
 
 class DockerMonitorSupervisor:
     def __init__(
         self,
         monitors_config: MonitorsConfig,
         event_queue: asyncio.Queue[NormalizedEvent],
+        docker_client: DockerMonitorClient | None = None,
     ) -> None:
         self._monitors_config = monitors_config
         self._docker_config = monitors_config.docker
         self._resources_config = monitors_config.resources
         self._event_queue = event_queue
-        self._docker_client = DockerMonitorClient(self._docker_config)
+        self._docker_client = docker_client or DockerMonitorClient(self._docker_config)
         self._logger = get_logger(__name__)
         self._containers: dict[str, ManagedContainer] = {}
         self._task_group: asyncio.TaskGroup | None = None

@@ -16,6 +16,14 @@ class SeverityLevel(StrEnum):
     CRITICAL = "critical"
 
 
+_SEVERITY_ORDER = {
+    SeverityLevel.LOW: 0,
+    SeverityLevel.MEDIUM: 1,
+    SeverityLevel.HIGH: 2,
+    SeverityLevel.CRITICAL: 3,
+}
+
+
 class ActionType(StrEnum):
     ALERT_ONLY = "alert_only"
     BAN_IP = "ban_ip"
@@ -79,3 +87,10 @@ class Incident(FrozenModel):
         if self.evidence_summary is not None:
             return self.evidence_summary.event_count
         return len(self.evidence)
+
+
+def severity_at_least(
+    actual: SeverityLevel,
+    minimum: SeverityLevel | str,
+) -> bool:
+    return _SEVERITY_ORDER[actual] >= _SEVERITY_ORDER[SeverityLevel(minimum)]

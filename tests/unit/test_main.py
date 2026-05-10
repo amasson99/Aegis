@@ -14,8 +14,17 @@ from aegis.config.schema import (
     SuspiciousUserAgentDetectorConfig,
 )
 from aegis.detectors import DetectorService
-from aegis.main import process_monitor_event, transform_monitor_event
-from aegis.models import EventKind, NormalizedEvent, SeverityLevel, SourceStream
+from aegis.main import process_incident, process_monitor_event, transform_monitor_event
+from aegis.models import (
+    ActionStatus,
+    ActionSummary,
+    ActionType,
+    EventKind,
+    Incident,
+    NormalizedEvent,
+    SeverityLevel,
+    SourceStream,
+)
 from aegis.parsers import ParserService
 
 
@@ -89,3 +98,37 @@ def test_process_monitor_event_emits_incident_from_detector_service() -> None:
     assert len(incidents) == 1
     assert incidents[0].detector_name == "bruteforce"
     assert incidents[0].severity is SeverityLevel.HIGH
+
+
+async def test_process_incident_applies_responder_actions() -> None:
+    class StubResponderService:
+        async def process_incident(self, incident: Incident) -> Incident:
+            return incident.model_copy(
+                update={
+                    "actions": (
+                        *incident.actions,
+                        ActionSummary(
+                            action=ActionType.SNAPSHOT,
+                            status=ActionStatus.EXECUTED,
+                            detail="snapshot.json",
+                        ),
+                    )
+                }
+            )
+
+    incident = Incident(
+        incident_id="incident-123",
+        created_at=datetime(2026, 5, 9, 12, 0, tzinfo=UTC),
+        detector_name="bruteforce",
+        severity=SeverityLevel.HIGH,
+        summary="Repeated failed authentication attempts",
+    )
+
+    responded = await process_incident(
+        incident,
+        responder_service=StubResponderService(),
+    )
+
+    assert len(responded.actions) == 1
+    assert responded.actions[0].action is ActionType.SNAPSHOT
+    assert responded.actions[0].status is ActionStatus.EXECUTED

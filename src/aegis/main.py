@@ -3,14 +3,19 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from aegis.config.schema import AegisConfig
 from aegis.detectors import DetectorService
 from aegis.models import Incident, NormalizedEvent
-from aegis.monitors import DockerMonitorError, DockerMonitorSupervisor
+from aegis.monitors import DockerMonitorClient, DockerMonitorError, DockerMonitorSupervisor
 from aegis.parsers import ParserService, ParseStatus
+from aegis.responders import ResponderService
 from aegis.storage.logging import configure_logging, get_logger
+
+
+class IncidentProcessor(Protocol):
+    async def process_incident(self, incident: Incident) -> Incident: ...
 
 
 def transform_monitor_event(
@@ -48,10 +53,20 @@ def process_monitor_event(
     return processed_event, incidents
 
 
+async def process_incident(
+    incident: Incident,
+    responder_service: IncidentProcessor | None = None,
+) -> Incident:
+    if responder_service is None:
+        return incident
+    return await responder_service.process_incident(incident)
+
+
 async def consume_monitor_events(
     event_queue: asyncio.Queue[NormalizedEvent],
     parser_service: ParserService,
     detector_service: DetectorService | None = None,
+    responder_service: IncidentProcessor | None = None,
 ) -> None:
     logger = get_logger(__name__)
 
@@ -72,15 +87,27 @@ async def consume_monitor_events(
                 source_stream=processed_event.source_stream.value,
             )
             for incident in incidents:
+                responded_incident = await process_incident(
+                    incident,
+                    responder_service=responder_service,
+                )
                 logger.warning(
                     "detector.incident_created",
-                    container_id=incident.container_id,
-                    container_name=incident.container_name,
-                    detector_name=incident.detector_name,
-                    incident=incident.model_dump(mode="json"),
-                    incident_id=incident.incident_id,
-                    severity=incident.severity.value,
+                    container_id=responded_incident.container_id,
+                    container_name=responded_incident.container_name,
+                    detector_name=responded_incident.detector_name,
+                    incident=responded_incident.model_dump(mode="json"),
+                    incident_id=responded_incident.incident_id,
+                    severity=responded_incident.severity.value,
                 )
+                for action in responded_incident.actions:
+                    logger.info(
+                        "responder.action_recorded",
+                        action=action.action.value,
+                        detail=action.detail,
+                        incident_id=responded_incident.incident_id,
+                        status=action.status.value,
+                    )
         finally:
             event_queue.task_done()
 
@@ -91,17 +118,29 @@ async def run_monitor_runtime(config: AegisConfig) -> None:
     )
     detector_service = DetectorService(config.detectors)
     parser_service = ParserService(config.parsers)
+    docker_client = DockerMonitorClient(config.monitors.docker)
+    responder_service = ResponderService(
+        config.responders,
+        config.paths,
+        docker_client=docker_client,
+    )
     event_sink_task = asyncio.create_task(
         consume_monitor_events(
             event_queue,
             parser_service,
             detector_service=detector_service,
+            responder_service=responder_service,
         )
     )
-    supervisor = DockerMonitorSupervisor(config.monitors, event_queue)
+    supervisor = DockerMonitorSupervisor(
+        config.monitors,
+        event_queue,
+        docker_client=docker_client,
+    )
 
     try:
         await supervisor.verify_connectivity()
+        await responder_service.reconcile_startup()
         await supervisor.run()
     finally:
         event_sink_task.cancel()
@@ -126,9 +165,9 @@ async def run(config: AegisConfig, config_path: Path | None, dry_run: bool) -> i
         logger.info(
             "bootstrap.dry_run.complete",
             message=(
-                "Phase 4 dry-run succeeded. Runtime contracts, grouped configuration, parser "
-                "routes, and detector wiring are loaded; Docker, firewall, persistence, and alert "
-                "integrations remain stubbed until later phases."
+                "Phase 5 dry-run succeeded. Configuration, parser routes, detector wiring, and "
+                "responder configuration are loaded; Docker, firewall, snapshot, and container "
+                "actions remain disabled in dry-run mode."
             ),
         )
         return 0
