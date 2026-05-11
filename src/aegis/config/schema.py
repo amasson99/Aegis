@@ -5,7 +5,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def default_state_dir() -> Path:
@@ -226,6 +226,12 @@ class DiscordAlertConfig(FrozenConfigModel):
     webhook_url: str | None = None
     cooldown_seconds: int = Field(default=300, ge=0)
 
+    @model_validator(mode="after")
+    def validate_enabled_configuration(self) -> DiscordAlertConfig:
+        if self.enabled and not self.webhook_url:
+            raise ValueError("Discord alerts require webhook_url when enabled")
+        return self
+
 
 class SmtpAlertConfig(FrozenConfigModel):
     enabled: bool = False
@@ -237,6 +243,18 @@ class SmtpAlertConfig(FrozenConfigModel):
     to_addresses: tuple[str, ...] = ()
     use_tls: bool = True
     cooldown_seconds: int = Field(default=300, ge=0)
+
+    @model_validator(mode="after")
+    def validate_enabled_configuration(self) -> SmtpAlertConfig:
+        if not self.enabled:
+            return self
+        if not self.host:
+            raise ValueError("SMTP alerts require host when enabled")
+        if not self.from_address:
+            raise ValueError("SMTP alerts require from_address when enabled")
+        if not self.to_addresses:
+            raise ValueError("SMTP alerts require at least one recipient when enabled")
+        return self
 
 
 class AlertsConfig(FrozenConfigModel):

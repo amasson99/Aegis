@@ -14,7 +14,12 @@ from aegis.config.schema import (
     SuspiciousUserAgentDetectorConfig,
 )
 from aegis.detectors import DetectorService
-from aegis.main import process_incident, process_monitor_event, transform_monitor_event
+from aegis.main import (
+    finalize_incident,
+    process_incident,
+    process_monitor_event,
+    transform_monitor_event,
+)
 from aegis.models import (
     ActionStatus,
     ActionSummary,
@@ -26,6 +31,7 @@ from aegis.models import (
     SourceStream,
 )
 from aegis.parsers import ParserService
+from aegis.storage import AlertDeliveryRecord, AlertDeliveryStatus
 
 
 def test_transform_monitor_event_parses_matching_log_event() -> None:
@@ -132,3 +138,55 @@ async def test_process_incident_applies_responder_actions() -> None:
     assert len(responded.actions) == 1
     assert responded.actions[0].action is ActionType.SNAPSHOT
     assert responded.actions[0].status is ActionStatus.EXECUTED
+
+
+async def test_finalize_incident_persists_before_alerting() -> None:
+    call_order: list[tuple[str, str]] = []
+
+    class StubResponderService:
+        async def process_incident(self, incident: Incident) -> Incident:
+            call_order.append(("respond", incident.incident_id))
+            return incident.model_copy(update={"summary": "responded summary"})
+
+    class StubPersistenceService:
+        async def reconcile_startup(self) -> None:
+            return None
+
+        async def persist_incident(self, incident: Incident) -> None:
+            call_order.append(("persist", incident.summary))
+
+    class StubAlertService:
+        async def send_alerts(self, incident: Incident) -> tuple[AlertDeliveryRecord, ...]:
+            call_order.append(("alert", incident.summary))
+            return (
+                AlertDeliveryRecord(
+                    incident_id=incident.incident_id,
+                    transport="discord",
+                    cooldown_key="bruteforce:203.0.113.10:container-123",
+                    status=AlertDeliveryStatus.DELIVERED,
+                    attempted_at=datetime(2026, 5, 9, 12, 0, tzinfo=UTC),
+                ),
+            )
+
+    incident = Incident(
+        incident_id="incident-123",
+        created_at=datetime(2026, 5, 9, 12, 0, tzinfo=UTC),
+        detector_name="bruteforce",
+        severity=SeverityLevel.HIGH,
+        summary="Repeated failed authentication attempts",
+    )
+
+    responded, deliveries = await finalize_incident(
+        incident,
+        responder_service=StubResponderService(),
+        persistence_service=StubPersistenceService(),
+        alert_service=StubAlertService(),
+    )
+
+    assert responded.summary == "responded summary"
+    assert deliveries[0].status is AlertDeliveryStatus.DELIVERED
+    assert call_order == [
+        ("respond", "incident-123"),
+        ("persist", "responded summary"),
+        ("alert", "responded summary"),
+    ]

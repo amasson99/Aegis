@@ -84,6 +84,28 @@ def test_load_config_rejects_unknown_fields(tmp_path: Path) -> None:
         load_config(config_path)
 
 
+def test_load_config_requires_discord_webhook_when_enabled(tmp_path: Path) -> None:
+    config_path = tmp_path / "aegis.yaml"
+    config_path.write_text(
+        "alerts:\n  discord:\n    enabled: true\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValidationError):
+        load_config(config_path)
+
+
+def test_load_config_requires_smtp_destinations_when_enabled(tmp_path: Path) -> None:
+    config_path = tmp_path / "aegis.yaml"
+    config_path.write_text(
+        "alerts:\n  smtp:\n    enabled: true\n    host: smtp.example.test\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValidationError):
+        load_config(config_path)
+
+
 def test_load_config_reads_parser_routes(tmp_path: Path) -> None:
     config_path = tmp_path / "aegis.yaml"
     config_path.write_text(
@@ -141,6 +163,7 @@ def test_reload_manager_applies_safe_scalar_changes(tmp_path: Path) -> None:
             "alerts:\n"
             "  discord:\n"
             "    enabled: false\n"
+            "    webhook_url: https://example.test/webhook\n"
         ),
         encoding="utf-8",
     )
@@ -157,6 +180,7 @@ def test_reload_manager_applies_safe_scalar_changes(tmp_path: Path) -> None:
             "alerts:\n"
             "  discord:\n"
             "    enabled: true\n"
+            "    webhook_url: https://example.test/webhook\n"
         ),
         encoding="utf-8",
     )

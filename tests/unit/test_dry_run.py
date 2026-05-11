@@ -15,6 +15,7 @@ async def test_dry_run_returns_success(tmp_path: Path) -> None:
     exit_code = await run(config=config, config_path=None, dry_run=True)
 
     assert exit_code == 0
+    assert config.paths.database_path.exists() is False
     assert config.paths.log_dir.exists()
 
 

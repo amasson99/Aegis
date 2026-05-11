@@ -21,6 +21,7 @@ class FirewallRuleRecord:
     offending_ip: str
     incident_id: str
     expires_at: datetime
+    created_at: datetime | None = None
 
 
 class FirewallAdapter(Protocol):
@@ -38,11 +39,22 @@ class FirewallAdapter(Protocol):
     def remove_rule(self, display_name: str) -> None: ...
 
 
-def build_rule_description(*, incident_id: str, offending_ip: str, expires_at: datetime) -> str:
-    return (
-        f"{_RULE_DESCRIPTION_PREFIX};incident_id={incident_id};"
-        f"offending_ip={offending_ip};expires_at={expires_at.isoformat()}"
-    )
+def build_rule_description(
+    *,
+    incident_id: str,
+    offending_ip: str,
+    expires_at: datetime,
+    created_at: datetime | None = None,
+) -> str:
+    parts = [
+        _RULE_DESCRIPTION_PREFIX,
+        f"incident_id={incident_id}",
+        f"offending_ip={offending_ip}",
+        f"expires_at={expires_at.isoformat()}",
+    ]
+    if created_at is not None:
+        parts.append(f"created_at={created_at.isoformat()}")
+    return ";".join(parts)
 
 
 def parse_rule_description(description: str) -> FirewallRuleRecord | None:
@@ -68,11 +80,20 @@ def parse_rule_description(description: str) -> FirewallRuleRecord | None:
     except ValueError:
         return None
 
+    created_at_value = values.get("created_at")
+    created_at: datetime | None = None
+    if created_at_value is not None:
+        try:
+            created_at = datetime.fromisoformat(created_at_value).astimezone(UTC)
+        except ValueError:
+            created_at = None
+
     return FirewallRuleRecord(
         display_name="",
         offending_ip=offending_ip,
         incident_id=incident_id,
         expires_at=expires_at,
+        created_at=created_at,
     )
 
 
@@ -113,6 +134,7 @@ class PowerShellFirewallAdapter:
                     offending_ip=parsed.offending_ip,
                     incident_id=parsed.incident_id,
                     expires_at=parsed.expires_at,
+                    created_at=parsed.created_at,
                 )
             )
 
@@ -182,7 +204,7 @@ class FirewallResponder(Responder):
         self._config = config
         self._adapter = adapter or PowerShellFirewallAdapter()
         self._platform_name = platform_name or os.name
-        self._active_bans: dict[str, datetime] = {}
+        self._active_bans: dict[str, FirewallRuleRecord] = {}
         self._cooldown_tracker = CooldownTracker(
             duration=timedelta(seconds=config.cooldown_seconds)
         )
@@ -192,15 +214,23 @@ class FirewallResponder(Responder):
             return
 
         now = datetime.now(tz=UTC)
-        active_bans: dict[str, datetime] = {}
+        active_bans: dict[str, FirewallRuleRecord] = {}
         for record in self._adapter.list_rules(self._config.rule_prefix):
             if record.expires_at <= now:
                 self._adapter.remove_rule(record.display_name)
                 continue
-            existing_expiry = active_bans.get(record.offending_ip)
-            if existing_expiry is None or record.expires_at > existing_expiry:
-                active_bans[record.offending_ip] = record.expires_at
+            existing_record = active_bans.get(record.offending_ip)
+            if existing_record is None or record.expires_at > existing_record.expires_at:
+                active_bans[record.offending_ip] = record
         self._active_bans = active_bans
+
+    def active_bans(self) -> tuple[FirewallRuleRecord, ...]:
+        return tuple(
+            sorted(
+                self._active_bans.values(),
+                key=lambda record: (record.offending_ip, record.display_name),
+            )
+        )
 
     async def respond(self, incident: Incident) -> ActionSummary:
         if not self._config.enabled:
@@ -231,14 +261,14 @@ class FirewallResponder(Responder):
         acted_at = datetime.now(tz=UTC)
         self._prune_expired_bans(acted_at)
         cooldown_key = (incident.offending_ip,)
-        active_ban_expires_at = self._active_bans.get(incident.offending_ip)
-        if active_ban_expires_at is not None and active_ban_expires_at > acted_at:
+        active_ban = self._active_bans.get(incident.offending_ip)
+        if active_ban is not None and active_ban.expires_at > acted_at:
             return build_action_summary(
                 action=self.action_type,
                 status=ActionStatus.SKIPPED,
                 detail=(
                     "Firewall ban already active until "
-                    f"{active_ban_expires_at.isoformat()}."
+                    f"{active_ban.expires_at.isoformat()}."
                 ),
                 acted_at=acted_at,
             )
@@ -260,9 +290,16 @@ class FirewallResponder(Responder):
                 incident_id=incident.incident_id,
                 offending_ip=incident.offending_ip,
                 expires_at=expires_at,
+                created_at=acted_at,
             ),
         )
-        self._active_bans[incident.offending_ip] = expires_at
+        self._active_bans[incident.offending_ip] = FirewallRuleRecord(
+            display_name=display_name,
+            offending_ip=incident.offending_ip,
+            incident_id=incident.incident_id,
+            expires_at=expires_at,
+            created_at=acted_at,
+        )
         self._cooldown_tracker.mark(cooldown_key, acted_at)
         return build_action_summary(
             action=self.action_type,
@@ -275,8 +312,8 @@ class FirewallResponder(Responder):
         self._cooldown_tracker.prune(observed_at)
         expired_ips = [
             offending_ip
-            for offending_ip, expires_at in self._active_bans.items()
-            if expires_at <= observed_at
+            for offending_ip, record in self._active_bans.items()
+            if record.expires_at <= observed_at
         ]
         for offending_ip in expired_ips:
             del self._active_bans[offending_ip]

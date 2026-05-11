@@ -7,7 +7,7 @@ from aegis.models import ActionStatus, Incident
 from aegis.monitors import DockerMonitorClient
 from aegis.responders.base import Responder, append_incident_action, build_action_summary
 from aegis.responders.container_stop import ContainerStopResponder
-from aegis.responders.firewall import FirewallResponder
+from aegis.responders.firewall import FirewallResponder, FirewallRuleRecord
 from aegis.responders.snapshot import SnapshotResponder
 
 
@@ -56,6 +56,13 @@ class ResponderService:
             current_incident = append_incident_action(current_incident, action)
 
         return current_incident
+
+    def active_bans(self) -> tuple[FirewallRuleRecord, ...]:
+        bans: list[FirewallRuleRecord] = []
+        for responder in self._responders:
+            if isinstance(responder, FirewallResponder):
+                bans.extend(responder.active_bans())
+        return tuple(bans)
 
     @staticmethod
     def _load_recent_logs(

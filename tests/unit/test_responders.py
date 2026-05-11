@@ -199,12 +199,14 @@ async def test_firewall_responder_reconciles_and_removes_expired_rules() -> None
 
 
 def test_firewall_rule_description_round_trips() -> None:
+    created_at = datetime(2026, 5, 10, 12, 0, tzinfo=UTC)
     expires_at = datetime(2026, 5, 10, 12, 30, tzinfo=UTC)
 
     description = build_rule_description(
         incident_id="incident-123",
         offending_ip="203.0.113.10",
         expires_at=expires_at,
+        created_at=created_at,
     )
 
     record = parse_rule_description(description)
@@ -213,6 +215,7 @@ def test_firewall_rule_description_round_trips() -> None:
     assert record.incident_id == "incident-123"
     assert record.offending_ip == "203.0.113.10"
     assert record.expires_at == expires_at
+    assert record.created_at == created_at
 
 
 async def test_container_stop_responder_respects_threshold_and_cooldown() -> None:

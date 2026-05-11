@@ -5,17 +5,34 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Protocol
 
+from aegis.alerts import AlertService
 from aegis.config.schema import AegisConfig
 from aegis.detectors import DetectorService
 from aegis.models import Incident, NormalizedEvent
 from aegis.monitors import DockerMonitorClient, DockerMonitorError, DockerMonitorSupervisor
 from aegis.parsers import ParserService, ParseStatus
 from aegis.responders import ResponderService
+from aegis.storage import (
+    AlertDeliveryRecord,
+    AlertDeliveryStatus,
+    PersistenceService,
+    SQLiteStorage,
+)
 from aegis.storage.logging import configure_logging, get_logger
 
 
 class IncidentProcessor(Protocol):
     async def process_incident(self, incident: Incident) -> Incident: ...
+
+
+class IncidentPersister(Protocol):
+    async def reconcile_startup(self) -> None: ...
+
+    async def persist_incident(self, incident: Incident) -> None: ...
+
+
+class AlertDispatcher(Protocol):
+    async def send_alerts(self, incident: Incident) -> tuple[AlertDeliveryRecord, ...]: ...
 
 
 def transform_monitor_event(
@@ -62,11 +79,31 @@ async def process_incident(
     return await responder_service.process_incident(incident)
 
 
+async def finalize_incident(
+    incident: Incident,
+    responder_service: IncidentProcessor | None = None,
+    persistence_service: IncidentPersister | None = None,
+    alert_service: AlertDispatcher | None = None,
+) -> tuple[Incident, tuple[AlertDeliveryRecord, ...]]:
+    responded_incident = await process_incident(
+        incident,
+        responder_service=responder_service,
+    )
+    if persistence_service is not None:
+        await persistence_service.persist_incident(responded_incident)
+    if alert_service is None:
+        return responded_incident, ()
+    deliveries = await alert_service.send_alerts(responded_incident)
+    return responded_incident, deliveries
+
+
 async def consume_monitor_events(
     event_queue: asyncio.Queue[NormalizedEvent],
     parser_service: ParserService,
     detector_service: DetectorService | None = None,
     responder_service: IncidentProcessor | None = None,
+    persistence_service: IncidentPersister | None = None,
+    alert_service: AlertDispatcher | None = None,
 ) -> None:
     logger = get_logger(__name__)
 
@@ -87,9 +124,11 @@ async def consume_monitor_events(
                 source_stream=processed_event.source_stream.value,
             )
             for incident in incidents:
-                responded_incident = await process_incident(
+                responded_incident, alert_deliveries = await finalize_incident(
                     incident,
                     responder_service=responder_service,
+                    persistence_service=persistence_service,
+                    alert_service=alert_service,
                 )
                 logger.warning(
                     "detector.incident_created",
@@ -108,6 +147,20 @@ async def consume_monitor_events(
                         incident_id=responded_incident.incident_id,
                         status=action.status.value,
                     )
+                for delivery in alert_deliveries:
+                    log_method = (
+                        logger.error
+                        if delivery.status is AlertDeliveryStatus.FAILED
+                        else logger.info
+                    )
+                    log_method(
+                        "alert.delivery_recorded",
+                        cooldown_key=delivery.cooldown_key,
+                        detail=delivery.detail,
+                        incident_id=responded_incident.incident_id,
+                        status=delivery.status.value,
+                        transport=delivery.transport,
+                    )
         finally:
             event_queue.task_done()
 
@@ -124,12 +177,20 @@ async def run_monitor_runtime(config: AegisConfig) -> None:
         config.paths,
         docker_client=docker_client,
     )
+    storage = SQLiteStorage(config.paths.database_path)
+    persistence_service = PersistenceService(
+        storage,
+        ban_snapshot_provider=responder_service.active_bans,
+    )
+    alert_service = AlertService(config.alerts, storage.alert_deliveries)
     event_sink_task = asyncio.create_task(
         consume_monitor_events(
             event_queue,
             parser_service,
             detector_service=detector_service,
             responder_service=responder_service,
+            persistence_service=persistence_service,
+            alert_service=alert_service,
         )
     )
     supervisor = DockerMonitorSupervisor(
@@ -141,6 +202,7 @@ async def run_monitor_runtime(config: AegisConfig) -> None:
     try:
         await supervisor.verify_connectivity()
         await responder_service.reconcile_startup()
+        await persistence_service.reconcile_startup()
         await supervisor.run()
     finally:
         event_sink_task.cancel()
@@ -165,9 +227,10 @@ async def run(config: AegisConfig, config_path: Path | None, dry_run: bool) -> i
         logger.info(
             "bootstrap.dry_run.complete",
             message=(
-                "Phase 5 dry-run succeeded. Configuration, parser routes, detector wiring, and "
-                "responder configuration are loaded; Docker, firewall, snapshot, and container "
-                "actions remain disabled in dry-run mode."
+                "Phase 6 dry-run succeeded. Configuration, parser routes, detector wiring, "
+                "responder configuration, alert settings, and persistence settings are loaded; "
+                "Docker, firewall, snapshot, database, and alert side effects remain disabled "
+                "in dry-run mode."
             ),
         )
         return 0
