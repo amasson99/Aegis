@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import cast
 
 import aegis.main as main_module
@@ -42,6 +44,7 @@ from aegis.models import (
 )
 from aegis.parsers import ParserService
 from aegis.storage import AlertDeliveryRecord, AlertDeliveryStatus, BanRecord, SQLiteStorage
+from aegis.storage.maintenance import RetentionMaintenanceSummary
 
 
 class _StubTransport(AlertTransport):
@@ -352,4 +355,90 @@ async def test_run_command_dispatches_phase7_operator_commands(
     assert calls == [
         ("test-alert", None),
         ("list-bans", True),
+    ]
+
+
+async def test_run_monitor_runtime_runs_retention_maintenance_on_startup(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    calls: list[str] = []
+    loop_started = asyncio.Event()
+    storage = SQLiteStorage(tmp_path / "state" / "aegis.db")
+
+    class StubSupervisor:
+        def __init__(self) -> None:
+            self.stop_requested = False
+
+        async def verify_connectivity(self) -> None:
+            calls.append("verify_connectivity")
+
+        async def run(self) -> None:
+            calls.append("supervisor_run")
+
+        def request_stop(self) -> None:
+            self.stop_requested = True
+            calls.append("request_stop")
+
+    class StubResponderService:
+        async def reconcile_startup(self) -> tuple[object, ...]:
+            calls.append("responder_reconcile")
+            return ()
+
+    class StubPersistenceService:
+        async def reconcile_startup(self) -> None:
+            calls.append("persistence_reconcile")
+
+    class StubRetentionService:
+        async def run_once(self) -> RetentionMaintenanceSummary:
+            calls.append("retention_once")
+            return RetentionMaintenanceSummary(
+                observed_at=datetime(2026, 5, 13, 12, 0, tzinfo=UTC),
+                pruned_incidents=0,
+                pruned_bans=0,
+                pruned_alert_deliveries=0,
+                pruned_snapshots=0,
+            )
+
+    supervisor = StubSupervisor()
+    services = SimpleNamespace(
+        event_queue=cast("asyncio.Queue[NormalizedEvent]", asyncio.Queue()),
+        detector_service=None,
+        parser_service=None,
+        responder_service=StubResponderService(),
+        storage=storage,
+        persistence_service=StubPersistenceService(),
+        alert_service=None,
+        supervisor=supervisor,
+    )
+
+    async def fake_consume_monitor_events(*args: object, **kwargs: object) -> None:
+        await asyncio.Future()
+
+    async def fake_retention_loop(*args: object, **kwargs: object) -> None:
+        calls.append("retention_loop")
+        loop_started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(main_module, "build_monitor_runtime_services", lambda config: services)
+    monkeypatch.setattr(
+        main_module,
+        "build_retention_maintenance_service",
+        lambda config, storage: StubRetentionService(),
+    )
+    monkeypatch.setattr(main_module, "consume_monitor_events", fake_consume_monitor_events)
+    monkeypatch.setattr(main_module, "_run_retention_maintenance_loop", fake_retention_loop)
+    monkeypatch.setattr(main_module, "_install_shutdown_handlers", lambda callback: (lambda: None))
+
+    await main_module.run_monitor_runtime(AegisConfig(paths=PathsConfig(state_dir=tmp_path)))
+
+    assert loop_started.is_set()
+    assert supervisor.stop_requested is True
+    assert "retention_once" in calls
+    assert "retention_loop" in calls
+    assert calls[:4] == [
+        "verify_connectivity",
+        "responder_reconcile",
+        "persistence_reconcile",
+        "retention_once",
     ]

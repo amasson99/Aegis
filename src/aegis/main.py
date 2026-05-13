@@ -26,6 +26,12 @@ from aegis.storage import (
     SQLiteStorage,
 )
 from aegis.storage.logging import configure_logging, get_logger
+from aegis.storage.maintenance import (
+    RetentionMaintenanceService,
+    RetentionMaintenanceSummary,
+)
+
+_RETENTION_MAINTENANCE_INTERVAL_SECONDS = 3600
 
 
 class IncidentProcessor(Protocol):
@@ -80,6 +86,13 @@ class MonitorRuntimeServices:
     persistence_service: PersistenceService
     alert_service: AlertService
     supervisor: DockerMonitorSupervisor
+
+
+def build_retention_maintenance_service(
+    config: AegisConfig,
+    storage: SQLiteStorage,
+) -> RetentionMaintenanceService:
+    return RetentionMaintenanceService(config.retention, config.paths, storage)
 
 
 def transform_monitor_event(
@@ -295,6 +308,58 @@ def _log_responder_startup_statuses(
     )
 
 
+def _log_retention_maintenance_summary(
+    summary: RetentionMaintenanceSummary,
+    logger: Any,
+    *,
+    startup: bool,
+) -> None:
+    if not startup and summary.total_pruned == 0:
+        return
+
+    logger.info(
+        "retention.maintenance.completed",
+        observed_at=summary.observed_at.isoformat(),
+        pruned_alert_deliveries=summary.pruned_alert_deliveries,
+        pruned_bans=summary.pruned_bans,
+        pruned_incidents=summary.pruned_incidents,
+        pruned_snapshots=summary.pruned_snapshots,
+        startup=startup,
+    )
+
+
+async def _run_retention_maintenance_once(
+    retention_service: RetentionMaintenanceService,
+    logger: Any,
+    *,
+    startup: bool,
+) -> None:
+    try:
+        summary = await retention_service.run_once()
+    except Exception as exc:
+        logger.warning(
+            "retention.maintenance.failed",
+            error=str(exc),
+            startup=startup,
+        )
+        return
+
+    _log_retention_maintenance_summary(summary, logger, startup=startup)
+
+
+async def _run_retention_maintenance_loop(
+    retention_service: RetentionMaintenanceService,
+    logger: Any,
+) -> None:
+    while True:
+        await asyncio.sleep(_RETENTION_MAINTENANCE_INTERVAL_SECONDS)
+        await _run_retention_maintenance_once(
+            retention_service,
+            logger,
+            startup=False,
+        )
+
+
 def _build_synthetic_test_incident() -> Incident:
     observed_at = datetime.now(tz=UTC)
     identifier = uuid4().hex[:12]
@@ -386,10 +451,12 @@ async def run_list_bans_command(config: AegisConfig, *, include_inactive: bool) 
 async def run_monitor_runtime(config: AegisConfig) -> None:
     logger = get_logger(__name__)
     services = build_monitor_runtime_services(config)
+    retention_service = build_retention_maintenance_service(config, services.storage)
     remove_signal_handlers = _install_shutdown_handlers(
         lambda signal_name: _request_shutdown(signal_name, services.supervisor, logger)
     )
     event_sink_task: asyncio.Task[None] | None = None
+    maintenance_task: asyncio.Task[None] | None = None
     supervisor_task: asyncio.Task[None] | None = None
 
     try:
@@ -397,6 +464,7 @@ async def run_monitor_runtime(config: AegisConfig) -> None:
         responder_statuses = await services.responder_service.reconcile_startup()
         _log_responder_startup_statuses(responder_statuses, logger)
         await services.persistence_service.reconcile_startup()
+        await _run_retention_maintenance_once(retention_service, logger, startup=True)
 
         event_sink_task = asyncio.create_task(
             consume_monitor_events(
@@ -408,10 +476,13 @@ async def run_monitor_runtime(config: AegisConfig) -> None:
                 alert_service=services.alert_service,
             )
         )
+        maintenance_task = asyncio.create_task(
+            _run_retention_maintenance_loop(retention_service, logger)
+        )
         supervisor_task = asyncio.create_task(services.supervisor.run())
 
         done, _ = await asyncio.wait(
-            {event_sink_task, supervisor_task},
+            {event_sink_task, maintenance_task, supervisor_task},
             return_when=asyncio.FIRST_COMPLETED,
         )
         if event_sink_task in done:
@@ -419,6 +490,12 @@ async def run_monitor_runtime(config: AegisConfig) -> None:
             if exception is not None:
                 raise exception
             raise RuntimeError("Monitor event consumer stopped unexpectedly.")
+
+        if maintenance_task in done:
+            exception = maintenance_task.exception()
+            if exception is not None:
+                raise exception
+            raise RuntimeError("Retention maintenance loop stopped unexpectedly.")
 
         exception = supervisor_task.exception()
         if exception is not None:
@@ -431,6 +508,10 @@ async def run_monitor_runtime(config: AegisConfig) -> None:
                 supervisor_task.cancel()
             with suppress(asyncio.CancelledError):
                 await supervisor_task
+        if maintenance_task is not None:
+            maintenance_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await maintenance_task
         if event_sink_task is not None:
             event_sink_task.cancel()
             with suppress(asyncio.CancelledError):

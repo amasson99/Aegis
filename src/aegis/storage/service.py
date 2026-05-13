@@ -3,13 +3,31 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from typing import Protocol
 
 from aegis.models import Incident
-from aegis.responders.firewall import FirewallRuleRecord
 from aegis.storage.db import BanRecord, SQLiteStorage
 from aegis.storage.logging import get_logger
 
-type BanSnapshotProvider = Callable[[], Sequence[FirewallRuleRecord]]
+
+class BanSnapshotRecord(Protocol):
+    @property
+    def display_name(self) -> str: ...
+
+    @property
+    def offending_ip(self) -> str: ...
+
+    @property
+    def incident_id(self) -> str: ...
+
+    @property
+    def expires_at(self) -> datetime: ...
+
+    @property
+    def created_at(self) -> datetime | None: ...
+
+
+type BanSnapshotProvider = Callable[[], Sequence[BanSnapshotRecord]]
 
 
 class PersistenceService:
@@ -40,8 +58,7 @@ class PersistenceService:
         observed_at = datetime.now(tz=UTC)
         try:
             active_bans = tuple(
-                self._to_ban_record(record, observed_at)
-                for record in self._ban_snapshot_provider()
+                self._to_ban_record(record, observed_at) for record in self._ban_snapshot_provider()
             )
         except Exception as exc:
             self._logger.warning(
@@ -52,7 +69,7 @@ class PersistenceService:
         self._storage.bans.sync_active_bans(active_bans, observed_at=observed_at)
 
     @staticmethod
-    def _to_ban_record(record: FirewallRuleRecord, observed_at: datetime) -> BanRecord:
+    def _to_ban_record(record: BanSnapshotRecord, observed_at: datetime) -> BanRecord:
         created_at = record.created_at or observed_at
         return BanRecord(
             display_name=record.display_name,

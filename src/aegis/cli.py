@@ -74,7 +74,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return build_parser().parse_args(normalized_argv)
 
 
-def _normalize_legacy_start_command(argv: Sequence[str] | None) -> list[str] | None:
+def _normalize_legacy_start_command(argv: Sequence[str]) -> list[str]:
     normalized = list(argv)
     if not normalized or normalized[0] not in _COMMAND_NAMES:
         normalized.insert(0, "start")

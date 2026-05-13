@@ -1,12 +1,15 @@
 # Aegis Sentinel
 
-Aegis Sentinel is a Windows-native Python daemon for monitoring Docker Desktop containers and applying deterministic defensive actions. This repository now includes the Phase 3 foundation: grouped configuration, structured logging, Docker Desktop ingestion, and a strict parser layer for explicitly routed structured JSON container logs.
+Aegis Sentinel is a Windows-native Python daemon for monitoring Docker Desktop containers, turning supported logs and metrics into normalized events, applying deterministic detectors, and executing guarded responses with local persistence and alerting.
 
 ## Requirements
 
 - Windows 11 for the target runtime
+- Docker Desktop with Linux containers enabled
 - Python 3.12
 - `uv` for Python and dependency management
+
+If you enable the Windows Firewall responder, start Aegis from an elevated PowerShell session.
 
 ## Quick Start
 
@@ -14,21 +17,56 @@ Aegis Sentinel is a Windows-native Python daemon for monitoring Docker Desktop c
 uv python install 3.12
 uv sync --all-groups
 uv run python -m aegis --help
-uv run python -m aegis --dry-run --config config/aegis.example.yaml
+uv run python -m aegis start --dry-run --config config/aegis.example.yaml
 ```
+
+Recommended rollout order:
+
+1. Review `config/aegis.example.yaml` and add parser routes for the exact container names you want to monitor.
+2. Start with snapshot-only or dry-run validation before enabling firewall enforcement.
+3. Use `uv run python -m aegis test-alert --config config/aegis.example.yaml` to validate alert transport wiring.
+4. Use `uv run python -m aegis list-bans --config config/aegis.example.yaml` to inspect persisted ban state.
 
 ## Quality Gates
 
 ```powershell
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy src
-uv run pytest -m "not integration"
+uv run mypy src tests
+uv run pytest -m "not integration and not windows and not requires_docker"
+uv run pytest tests/integration/test_pipeline.py --no-cov -m "integration and requires_docker"
 ```
 
 ## Current Scope
 
-The current implementation covers bootstrap behavior, immutable runtime contracts, grouped YAML configuration, safe reload primitives, Docker Desktop ingestion, and structured JSON log parsing for explicitly configured containers. Detection, persistence, firewall responses, and alert transports are still ahead. Use `--dry-run` to verify configuration and logging without side effects.
+The current implementation includes:
+
+- grouped YAML configuration with safe reload boundaries
+- Docker Desktop log, lifecycle, and resource ingestion
+- structured JSON parsing for explicitly routed containers
+- brute-force, request-flood, suspicious-user-agent, and resource-spike detectors
+- snapshot, firewall, and guarded container-stop responders
+- SQLite-backed incident, ban, and alert-delivery persistence
+- Discord and SMTP alert transports
+- startup reconciliation, operator CLI commands, and retention maintenance for database history and snapshots
+
+Use `--dry-run` to verify configuration and logging without Docker, firewall, database, snapshot, or alert side effects.
+
+## Safety Notes
+
+- The parser surface is intentionally narrow. Unsupported logs remain observable but non-actionable.
+- `responders.container_stop.enabled` ships disabled by default and should stay that way until you have validated incident quality on the target host.
+- Firewall actions depend on Windows administrative privileges and local firewall policy.
+- The repository does not currently provide Windows service packaging or plaintext web-server parser profiles.
+
+## Operator Docs
+
+- `docs/setup.md`
+- `docs/log-formats.md`
+- `docs/hardening.md`
+- `docs/retention-cleanup.md`
+- `docs/troubleshooting.md`
+- `docs/soak-test.md`
 
 ## Phase 1 Configuration
 
@@ -62,10 +100,10 @@ Example route:
 
 ```yaml
 parsers:
-	routes:
-		- parser: json_access
-			container_names:
-				- example-web
-			source_streams:
-				- stdout
+  routes:
+    - parser: json_access
+      container_names:
+        - example-web
+      source_streams:
+        - stdout
 ```
