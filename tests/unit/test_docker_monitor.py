@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import cast
 
-from aegis.config.schema import DockerMonitorConfig
+from aegis.config.schema import DockerMonitorConfig, MonitorsConfig, ResourceMonitorConfig
 from aegis.models import EventKind, LifecycleAction, SourceStream
 from aegis.monitors import (
     DEFAULT_WINDOWS_DOCKER_ENDPOINT,
     ContainerTarget,
     DockerMonitorClient,
+    DockerMonitorSupervisor,
     normalize_lifecycle_event,
     normalize_log_event,
     normalize_resource_event,
@@ -170,3 +173,32 @@ def test_docker_monitor_client_get_container_metadata_reads_common_fields() -> N
         "labels": {"tier": "edge"},
         "status": "running",
     }
+
+
+async def test_docker_monitor_supervisor_request_stop_closes_client() -> None:
+    class _FakeDockerClient:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def stream_events(self):
+            return iter(())
+
+        def close(self) -> None:
+            self.closed = True
+
+    fake_client = _FakeDockerClient()
+    supervisor = DockerMonitorSupervisor(
+        MonitorsConfig(
+            docker=DockerMonitorConfig(discover_on_startup=False),
+            resources=ResourceMonitorConfig(enabled=False),
+        ),
+        asyncio.Queue(),
+        docker_client=cast(DockerMonitorClient, fake_client),
+    )
+
+    run_task = asyncio.create_task(supervisor.run())
+    await asyncio.sleep(0)
+    supervisor.request_stop()
+    await asyncio.wait_for(run_task, timeout=1)
+
+    assert fake_client.closed is True

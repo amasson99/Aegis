@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Coroutine, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -467,6 +467,8 @@ class DockerMonitorSupervisor:
         self._docker_client = docker_client or DockerMonitorClient(self._docker_config)
         self._logger = get_logger(__name__)
         self._containers: dict[str, ManagedContainer] = {}
+        self._background_tasks: set[asyncio.Task[None]] = set()
+        self._stop_event = asyncio.Event()
         self._task_group: asyncio.TaskGroup | None = None
 
     async def verify_connectivity(self) -> None:
@@ -479,19 +481,39 @@ class DockerMonitorSupervisor:
             raise DockerMonitorError(f"Unable to connect to Docker Desktop: {exc}") from exc
 
     async def run(self) -> None:
+        self._stop_event = asyncio.Event()
         try:
             async with asyncio.TaskGroup() as task_group:
                 self._task_group = task_group
                 if self._docker_config.discover_on_startup:
                     await self._discover_startup_containers()
-                task_group.create_task(self._watch_container_events())
+                self._create_background_task(task_group, self._watch_container_events())
                 if self._resources_config.enabled:
-                    task_group.create_task(self._poll_resource_usage())
-                await asyncio.Future()
+                    self._create_background_task(task_group, self._poll_resource_usage())
+                await self._stop_event.wait()
+                self._cancel_background_tasks()
         finally:
+            self._background_tasks.clear()
             self._task_group = None
             await self._cancel_container_tasks()
             await asyncio.to_thread(self._docker_client.close)
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
+
+    def _create_background_task(
+        self,
+        task_group: asyncio.TaskGroup,
+        coroutine: Coroutine[object, object, None],
+    ) -> asyncio.Task[None]:
+        task = task_group.create_task(coroutine)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
+
+    def _cancel_background_tasks(self) -> None:
+        for task in tuple(self._background_tasks):
+            task.cancel()
 
     async def _discover_startup_containers(self) -> None:
         try:
@@ -535,6 +557,8 @@ class DockerMonitorSupervisor:
 
         if self._task_group is None:
             return
+        if self._stop_event.is_set():
+            return
 
         managed.stdout_task = self._task_group.create_task(
             self._stream_container_logs(target, SourceStream.STDOUT)
@@ -576,7 +600,7 @@ class DockerMonitorSupervisor:
                 await self._consume_event_iterator(iterator)
             except asyncio.CancelledError:
                 raise
-            except DockerException as exc:
+            except (DockerException, DockerMonitorError) as exc:
                 self._logger.warning(
                     "docker.events.stream_disconnected",
                     error=str(exc),

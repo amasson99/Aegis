@@ -179,3 +179,17 @@ async def test_persistence_service_syncs_firewall_bans_on_startup(tmp_path: Path
     assert persisted_bans[0].display_name == "AegisSentinel-ban-203_0_113_10"
     assert persisted_bans[0].created_at == created_at
     assert persisted_bans[0].expires_at == expires_at
+
+
+async def test_persistence_service_skips_ban_sync_when_snapshot_unavailable(
+    tmp_path: Path,
+) -> None:
+    storage = SQLiteStorage(tmp_path / "state" / "aegis.db")
+    service = PersistenceService(
+        storage,
+        ban_snapshot_provider=lambda: (_ for _ in ()).throw(RuntimeError("access denied")),
+    )
+
+    await service.reconcile_startup()
+
+    assert storage.bans.list_bans() == ()

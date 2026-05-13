@@ -1,23 +1,33 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import cast
 
+import aegis.main as main_module
+from aegis.alerts import AlertMessage, AlertService, AlertTransport
 from aegis.config.schema import (
+    AegisConfig,
+    AlertsConfig,
     BruteForceDetectorConfig,
     DetectorsConfig,
     ParserName,
     ParserRouteConfig,
     ParsersConfig,
     ParserSourceStream,
+    PathsConfig,
     RequestFloodDetectorConfig,
     ResourceSpikeDetectorConfig,
     SuspiciousUserAgentDetectorConfig,
 )
 from aegis.detectors import DetectorService
 from aegis.main import (
+    ListBansCommand,
+    RuntimeSupportServices,
+    TestAlertCommand,
     finalize_incident,
     process_incident,
     process_monitor_event,
+    run_command,
     transform_monitor_event,
 )
 from aegis.models import (
@@ -31,7 +41,25 @@ from aegis.models import (
     SourceStream,
 )
 from aegis.parsers import ParserService
-from aegis.storage import AlertDeliveryRecord, AlertDeliveryStatus
+from aegis.storage import AlertDeliveryRecord, AlertDeliveryStatus, BanRecord, SQLiteStorage
+
+
+class _StubTransport(AlertTransport):
+    def __init__(self, *, should_fail: bool = False) -> None:
+        self.name = "stub"
+        self.cooldown_seconds = 0
+        self.should_fail = should_fail
+        self.calls = 0
+
+    @property
+    def enabled(self) -> bool:
+        return True
+
+    def send(self, message: AlertMessage) -> str:
+        self.calls += 1
+        if self.should_fail:
+            raise RuntimeError("transport failure")
+        return "accepted"
 
 
 def test_transform_monitor_event_parses_matching_log_event() -> None:
@@ -189,4 +217,139 @@ async def test_finalize_incident_persists_before_alerting() -> None:
         ("respond", "incident-123"),
         ("persist", "responded summary"),
         ("alert", "responded summary"),
+    ]
+
+
+async def test_run_test_alert_command_emits_delivery_summary(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    storage = SQLiteStorage(tmp_path / "state" / "aegis.db")
+    alert_service = AlertService(
+        AlertsConfig(),
+        storage.alert_deliveries,
+        transports=(_StubTransport(),),
+    )
+
+    monkeypatch.setattr(
+        main_module,
+        "build_runtime_support_services",
+        lambda config: RuntimeSupportServices(storage=storage, alert_service=alert_service),
+    )
+
+    exit_code = await main_module.run_test_alert_command(
+        AegisConfig(paths=PathsConfig(state_dir=tmp_path))
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert "Synthetic incident:" in captured.out
+    assert "transport=stub status=delivered" in captured.out
+
+
+async def test_run_test_alert_command_fails_without_enabled_transports(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    storage = SQLiteStorage(tmp_path / "state" / "aegis.db")
+    alert_service = AlertService(
+        AlertsConfig(),
+        storage.alert_deliveries,
+        transports=(),
+    )
+
+    monkeypatch.setattr(
+        main_module,
+        "build_runtime_support_services",
+        lambda config: RuntimeSupportServices(storage=storage, alert_service=alert_service),
+    )
+
+    exit_code = await main_module.run_test_alert_command(
+        AegisConfig(paths=PathsConfig(state_dir=tmp_path))
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert "No enabled alert transports are configured." in captured.out
+
+
+async def test_run_list_bans_command_renders_active_records(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    storage = SQLiteStorage(tmp_path / "state" / "aegis.db")
+    observed_at = datetime(2026, 5, 12, 12, 0, tzinfo=UTC)
+    storage.bans.sync_active_bans(
+        (
+            BanRecord(
+                display_name="AegisSentinel-ban-203_0_113_10",
+                offending_ip="203.0.113.10",
+                incident_id="incident-123",
+                created_at=observed_at,
+                expires_at=observed_at,
+                last_seen_at=observed_at,
+            ),
+        ),
+        observed_at=observed_at,
+    )
+    alert_service = AlertService(
+        AlertsConfig(),
+        storage.alert_deliveries,
+        transports=(),
+    )
+
+    monkeypatch.setattr(
+        main_module,
+        "build_runtime_support_services",
+        lambda config: RuntimeSupportServices(storage=storage, alert_service=alert_service),
+    )
+
+    exit_code = await main_module.run_list_bans_command(
+        AegisConfig(paths=PathsConfig(state_dir=tmp_path)),
+        include_inactive=False,
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert "status=active ip=203.0.113.10" in captured.out
+
+
+async def test_run_command_dispatches_phase7_operator_commands(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    calls: list[tuple[str, bool | None]] = []
+
+    async def fake_run_test_alert_command(config: AegisConfig) -> int:
+        calls.append(("test-alert", None))
+        return 7
+
+    async def fake_run_list_bans_command(
+        config: AegisConfig,
+        *,
+        include_inactive: bool,
+    ) -> int:
+        calls.append(("list-bans", include_inactive))
+        return 9
+
+    monkeypatch.setattr(main_module, "run_test_alert_command", fake_run_test_alert_command)
+    monkeypatch.setattr(main_module, "run_list_bans_command", fake_run_list_bans_command)
+
+    config = AegisConfig(paths=PathsConfig(state_dir=tmp_path))
+
+    test_alert_exit_code = await run_command(config, None, TestAlertCommand())
+    list_bans_exit_code = await run_command(
+        config,
+        None,
+        ListBansCommand(include_inactive=True),
+    )
+
+    assert test_alert_exit_code == 7
+    assert list_bans_exit_code == 9
+    assert calls == [
+        ("test-alert", None),
+        ("list-bans", True),
     ]

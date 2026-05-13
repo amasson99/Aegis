@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from aegis.models import Incident
 from aegis.responders.firewall import FirewallRuleRecord
 from aegis.storage.db import BanRecord, SQLiteStorage
+from aegis.storage.logging import get_logger
 
 type BanSnapshotProvider = Callable[[], Sequence[FirewallRuleRecord]]
 
@@ -20,6 +21,7 @@ class PersistenceService:
     ) -> None:
         self._storage = storage
         self._ban_snapshot_provider = ban_snapshot_provider
+        self._logger = get_logger(__name__)
 
     async def reconcile_startup(self) -> None:
         await asyncio.to_thread(self._sync_bans)
@@ -36,10 +38,17 @@ class PersistenceService:
             return
 
         observed_at = datetime.now(tz=UTC)
-        active_bans = tuple(
-            self._to_ban_record(record, observed_at)
-            for record in self._ban_snapshot_provider()
-        )
+        try:
+            active_bans = tuple(
+                self._to_ban_record(record, observed_at)
+                for record in self._ban_snapshot_provider()
+            )
+        except Exception as exc:
+            self._logger.warning(
+                "storage.ban_sync.skipped",
+                error=str(exc),
+            )
+            return
         self._storage.bans.sync_active_bans(active_bans, observed_at=observed_at)
 
     @staticmethod

@@ -9,10 +9,12 @@ from aegis.config.schema import (
     ContainerStopResponderConfig,
     FirewallResponderConfig,
     PathsConfig,
+    RespondersConfig,
     SnapshotResponderConfig,
 )
 from aegis.models import (
     ActionStatus,
+    ActionSummary,
     ActionType,
     AuthContext,
     AuthOutcome,
@@ -23,7 +25,14 @@ from aegis.models import (
     SeverityLevel,
     SourceStream,
 )
-from aegis.responders import ContainerStopResponder, FirewallResponder, SnapshotResponder
+from aegis.responders import (
+    ContainerStopResponder,
+    FirewallResponder,
+    Responder,
+    ResponderService,
+    SnapshotResponder,
+    build_action_summary,
+)
 from aegis.responders.firewall import (
     FirewallRuleRecord,
     build_rule_description,
@@ -237,3 +246,62 @@ async def test_container_stop_responder_respects_threshold_and_cooldown() -> Non
     assert second_action.detail == "Container stop is on cooldown."
     assert low_severity_action.status is ActionStatus.SKIPPED
     assert low_severity_action.detail == "Incident severity is below the container stop threshold."
+
+
+class _FailingResponder(Responder):
+    action_type = ActionType.BAN_IP
+
+    def __init__(self) -> None:
+        self.respond_calls = 0
+
+    async def reconcile_startup(self) -> None:
+        raise RuntimeError("administrator privileges required")
+
+    async def respond(self, incident: Incident) -> ActionSummary:
+        self.respond_calls += 1
+        return build_action_summary(
+            action=self.action_type,
+            status=ActionStatus.EXECUTED,
+            detail="should not be called",
+        )
+
+
+class _HealthyResponder(Responder):
+    action_type = ActionType.SNAPSHOT
+
+    def __init__(self) -> None:
+        self.respond_calls = 0
+
+    async def respond(self, incident: Incident) -> ActionSummary:
+        self.respond_calls += 1
+        return build_action_summary(
+            action=self.action_type,
+            status=ActionStatus.EXECUTED,
+            detail="snapshot.json",
+        )
+
+
+async def test_responder_service_degrades_unavailable_startup_capability(
+    tmp_path: Path,
+) -> None:
+    failing = _FailingResponder()
+    healthy = _HealthyResponder()
+    service = ResponderService(
+        RespondersConfig(),
+        PathsConfig(state_dir=tmp_path),
+        responders=(failing, healthy),
+    )
+
+    statuses = await service.reconcile_startup()
+    processed_incident = await service.process_incident(_make_incident())
+
+    assert any(
+        status.action is ActionType.BAN_IP and status.available is False
+        for status in statuses
+    )
+    assert failing.respond_calls == 0
+    assert healthy.respond_calls == 1
+    assert processed_incident.actions[0].status is ActionStatus.SKIPPED
+    assert processed_incident.actions[0].detail is not None
+    assert "startup capability checks" in processed_incident.actions[0].detail
+    assert processed_incident.actions[1].status is ActionStatus.EXECUTED
